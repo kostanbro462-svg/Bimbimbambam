@@ -9,7 +9,16 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Распаковать проект
-        run: unzip -q dummywar_project.zip -d dummywar
+        run: |
+          echo "Файлы в корне репозитория:"
+          ls -la
+          ZIPFILE=$(ls dummywar_project*.zip dummywar*.zip *.zip 2>/dev/null | head -1 || true)
+          if [ -z "$ZIPFILE" ]; then
+            echo "ОШИБКА: в репозитории нет ни одного zip-архива. Загрузите dummywar_project.zip и повторите."
+            exit 1
+          fi
+          echo "Найден архив: $ZIPFILE"
+          unzip -q "$ZIPFILE" -d dummywar
 
       - name: Установить Java 17
         uses: actions/setup-java@v4
