@@ -1,9 +1,6 @@
 name: Build APK
 
-on:
-  push:
-    branches: [ main ]
-  workflow_dispatch:
+on: push
 
 jobs:
   build:
@@ -14,99 +11,142 @@ jobs:
 
       - name: Найти и распаковать проект
         run: |
-          echo "Файлы в корне репозитория:"
+          echo "--- файлы репозитория ---"
           ls -la
-          ZIPFILE=$(ls *.zip 2>/dev/null | head -n 1)
-          if [ -z "$ZIPFILE" ]; then
+          ZIP=$(find . -maxdepth 1 -name '*.zip' | head -n 1)
+          if [ -z "$ZIP" ]; then
             echo "ОШИБКА: в корне репозитория нет zip-архива с проектом"
             exit 1
           fi
-          echo "Распаковываю $ZIPFILE"
-          unzip -o -q "$ZIPFILE" -d dummywar
+          echo "Найден архив: $ZIP"
+          rm -rf dummywar
+          mkdir -p dummywar
+          unzip -q "$ZIP" -d dummywar
+          echo "--- содержимое проекта ---"
+          find dummywar -maxdepth 2 -type f | head -n 30
 
       - name: Установить Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: 17
 
       - name: Настроить Android SDK
-        run: |
-          echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> $GITHUB_ENV
-          SDKM=""
-          for CAND in /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager \
-                      /usr/local/lib/android/sdk/cmdline-tools/current/bin/sdkmanager; do
-            if [ -x "$CAND" ]; then SDKM="$CAND"; break; fi
-          done
-          if [ -z "$SDKM" ]; then
-            SDKM=$(find /usr/local/lib/android/sdk/cmdline-tools -name sdkmanager -type f 2>/dev/null | head -n 1)
-          fi
-          if [ -z "$SDKM" ]; then
-            echo "sdkmanager не найден в предустановленном SDK"
-            exit 1
-          fi
-          echo "Использую sdkmanager: $SDKM"
-          yes | "$SDKM" --licenses >/dev/null 2>&1 || true
-          "$SDKM" "platform-tools" "platforms;android-34" "build-tools;34.0.0" >/dev/null
-          echo "SDK готов"
+        uses: android-actions/setup-android@v3
 
       - name: Скачать Godot 4.3
         run: |
-          wget -q https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip
-          unzip -o -q Godot_v4.3-stable_linux.x86_64.zip
-          chmod +x Godot_v4.3-stable_linux.x86_64
-          mv Godot_v4.3-stable_linux.x86_64 /usr/local/bin/godot
-          godot --version
+          curl -L -sS -o godot.zip https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip
+          unzip -q godot.zip
+          mkdir -p godot-bin
+          mv Godot_v4.3-stable_linux.x86_64 godot-bin/
+          chmod +x godot-bin/Godot_v4.3-stable_linux.x86_64
+          ./godot-bin/Godot_v4.3-stable_linux.x86_64 --version
 
       - name: Скачать экспорт-шаблоны Godot
         run: |
-          wget -q https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz
-          unzip -o -q Godot_v4.3-stable_export_templates.tpz
-          mkdir -p ~/.local/share/godot/export_templates
-          mv templates/* ~/.local/share/godot/export_templates/
+          curl -L -sS -o templates.tpz https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz
+          rm -rf /tmp/tpl
+          mkdir -p /tmp/tpl
+          unzip -q templates.tpz -d /tmp/tpl
+          TPLDIR=$(find /tmp/tpl -type d -name '4.3.stable' | head -n 1)
+          if [ -z "$TPLDIR" ]; then
+            echo "ОШИБКА: не нашёл папку 4.3.stable в архиве шаблонов"
+            find /tmp/tpl -maxdepth 3 | head -n 40
+            exit 1
+          fi
+          mkdir -p "$HOME/.local/share/godot/export_templates"
+          mv "$TPLDIR" "$HOME/.local/share/godot/export_templates/"
+          echo "--- шаблоны установлены ---"
+          ls "$HOME/.local/share/godot/export_templates/4.3.stable" | head -n 20
 
       - name: Создать ключ подписи
         run: |
-          keytool -genkeypair -v \
-            -keystore debug.keystore \
-            -storepass android \
-            -alias androiddebugkey \
-            -keypass android \
+          keytool -genkeypair -v -keystore "$HOME/dummywar.keystore" \
+            -storepass android -alias dummywar -keypass android \
             -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
-
-      - name: Прописать ключ в настройки экспорта
-        run: |
-          cd dummywar
-          cp ../debug.keystore ./debug.keystore
-          for PAIR in \
-            "keystore/debug/keystore|res://debug.keystore" \
-            "keystore/debug/keystore_user|androiddebugkey" \
-            "keystore/debug/keystore_password|android" \
-            "keystore/release/keystore|res://debug.keystore" \
-            "keystore/release/keystore_user|androiddebugkey" \
-            "keystore/release/keystore_password|android" \
-            "gradle_build/use_gradle_build|false"; do
-            KEY="${PAIR%%|*}"
-            VAL="${PAIR##*|}"
-            if grep -q "^${KEY}=" export_presets.cfg; then
-              sed -i "s|^${KEY}=.*|${KEY}="${VAL}"|" export_presets.cfg
-            else
-              sed -i "/\[preset\.0\.options\]/a ${KEY}="${VAL}"" export_presets.cfg
-            fi
-          done
+            -dname "CN=DummyWar"
           echo "keystore настроен"
-          grep -n "keystore" export_presets.cfg || true
+
+      - name: Записать настройки экспорта заново
+        run: |
+          cat > dummywar/export_presets.cfg <<EOF
+          [preset.0]
+
+          name="Android"
+          platform="Android"
+          runnable=true
+          advanced_options=false
+          dedicated_server=false
+          custom_features=""
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
+          export_path="DummyWar.apk"
+
+          [preset.0.options]
+
+          custom_template/debug=""
+          custom_template/release=""
+          gradle_build/use_gradle_build=false
+          gradle_build/gradle_build_directory=""
+          gradle_build/android_source_template=""
+          gradle_build/compress_native_libraries=false
+          gradle_build/export_format=0
+          gradle_build/min_sdk=""
+          gradle_build/target_sdk=""
+          architectures/armeabi-v7a=true
+          architectures/arm64-v8a=true
+          architectures/x86=false
+          architectures/x86_64=false
+          version/code=1
+          version/name="1.0"
+          package/unique_name="com.example.dummywar"
+          package/name="DummyWar"
+          package/signed=true
+          package/app_category=2
+          package/retain_data_on_uninstall=false
+          package/exclude_from_recents=false
+          package/show_in_android_tv=false
+          package/show_in_app_library=true
+          package/show_as_launcher_app=false
+          launcher_icons/main_192x192=""
+          launcher_icons/adaptive_foreground_432x432=""
+          launcher_icons/adaptive_background_432x432=""
+          graphics/opengl_debug=false
+          xr_features/xr_mode=0
+          screen/immersive_mode=true
+          screen/support_small=true
+          screen/support_normal=true
+          screen/support_large=true
+          screen/support_xlarge=true
+          user_data_backup/allow=false
+          command_line/extra_args=""
+          apk_expansion/enable=false
+          apk_expansion/SALT=""
+          apk_expansion/remote_public_key=""
+          permissions/custom_permissions=PackedStringArray()
+          keystore/debug=""
+          keystore/debug_user=""
+          keystore/debug_password=""
+          keystore/release="${HOME}/dummywar.keystore"
+          keystore/release_user="android"
+          keystore/release_password="android"
+          EOF
+          echo "--- export_presets.cfg записан ---"
+          cat dummywar/export_presets.cfg
 
       - name: Импорт и экспорт APK
         run: |
           cd dummywar
-          godot --headless --import . || true
-          godot --headless --export-debug "Android" ../DummyWar.apk
-          ls -la ../DummyWar.apk
+          echo "--- импорт проекта ---"
+          ../godot-bin/Godot_v4.3-stable_linux.x86_64 --headless --import 2>&1 | tail -n 50
+          echo "--- экспорт APK ---"
+          ../godot-bin/Godot_v4.3-stable_linux.x86_64 --headless --export-release "Android" DummyWar.apk 2>&1 | tail -n 60
+          ls -la DummyWar.apk
 
       - name: Сохранить APK как артефакт
         uses: actions/upload-artifact@v4
         with:
           name: DummyWar-APK
-          path: DummyWar.apk
+          path: dummywar/*.apk
