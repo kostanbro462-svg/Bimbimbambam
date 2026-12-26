@@ -1,5 +1,8 @@
 name: Build APK
-on: push
+
+on:
+  push:
+  workflow_dispatch:
 
 jobs:
   build:
@@ -10,15 +13,14 @@ jobs:
 
       - name: Распаковать проект
         run: |
-          echo "Файлы в корне репозитория:"
-          ls -la
-          ZIPFILE=$(ls dummywar_project*.zip dummywar*.zip *.zip 2>/dev/null | head -1 || true)
-          if [ -z "$ZIPFILE" ]; then
-            echo "ОШИБКА: в репозитории нет ни одного zip-архива. Загрузите dummywar_project.zip и повторите."
+          Z=$(ls *.zip 2>/dev/null | head -n 1)
+          if [ -z "$Z" ]; then
+            echo "В корне репозитория нет zip-архива проекта! Загрузите dummywar_project.zip"
             exit 1
           fi
-          echo "Найден архив: $ZIPFILE"
-          unzip -q "$ZIPFILE" -d dummywar
+          echo "Нашёл архив: $Z"
+          unzip -q "$Z" -d dummywar
+          ls dummywar
 
       - name: Установить Java 17
         uses: actions/setup-java@v4
@@ -28,73 +30,47 @@ jobs:
 
       - name: Установить Android SDK
         run: |
-          sudo mkdir -p /usr/local/lib/android/sdk/cmdline-tools
-          cd $(mktemp -d)
-          curl -sL -o cmdtools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
-          unzip -q cmdtools.zip
-          sudo mv cmdline-tools /usr/local/lib/android/sdk/cmdline-tools/latest
-          SDKM=/usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager
-          yes | $SDKM --licenses > /dev/null || true
-          $SDKM --install "platform-tools" "build-tools;34.0.0" "platforms;android-34" > /dev/null
+          echo "ANDROID_HOME=/usr/local/lib/android/sdk" >> $GITHUB_ENV
+          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
 
       - name: Скачать Godot 4.3
         run: |
-          curl -sL -o godot.zip https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip
-          unzip -q godot.zip
+          wget -q https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip
+          unzip -q Godot_v4.3-stable_linux.x86_64.zip
           chmod +x Godot_v4.3-stable_linux.x86_64
           sudo mv Godot_v4.3-stable_linux.x86_64 /usr/local/bin/godot
+          godot --version
 
       - name: Скачать экспорт-шаблоны Godot
         run: |
-          curl -sL -o templates.tpz https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz
+          wget -q https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz
+          unzip -q Godot_v4.3-stable_export_templates.tpz
           mkdir -p ~/.local/share/godot/export_templates/4.3.stable
-          unzip -q templates.tpz
           mv templates/* ~/.local/share/godot/export_templates/4.3.stable/
 
       - name: Создать ключ подписи
         run: |
-          keytool -genkeypair -v -keystore $GITHUB_WORKSPACE/dummywar/debug.keystore \
-            -storepass android -alias androiddebugkey -keypass android \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
+          keytool -keyalg RSA -genkeypair -alias androiddebugkey \
+            -keypass android -keystore debug.keystore -storepass android \
+            -dname "CN=Android Debug,O=Android,C=US" -validity 9999
 
       - name: Прописать ключ в настройки экспорта
         run: |
-          cd dummywar
-          python3 - <<'EOF'
-          import re, os
-          p = 'export_presets.cfg'
-          s = open(p).read()
-          ks = os.environ['GITHUB_WORKSPACE'] + '/dummywar/debug.keystore'
-          def put(key, val):
-              global s
-              pat = re.compile(r'^\s*' + re.escape(key) + r'=.*$', re.M)
-              if pat.search(s):
-                  s = pat.sub(key + '="' + val + '"', s)
-              else:
-                  s = s.replace('[preset.0.options]',
-                                '[preset.0.options]\n' + key + '="' + val + '"', 1)
-          put('keystore/debug', ks)
-          put('keystore/debug_user', 'androiddebugkey')
-          put('keystore/debug_pass', 'android')
-          put('keystore/release', ks)
-          put('keystore/release_user', 'androiddebugkey')
-          put('keystore/release_pass', 'android')
-          open(p, 'w').write(s)
-          print('keystore настроен')
-          EOF
+          cp debug.keystore dummywar/
+          sed -i 's|keystore/debug=""|keystore/debug="debug.keystore"|g; s|keystore/debug_user=""|keystore/debug_user="androiddebugkey"|g; s|keystore/debug_password=""|keystore/debug_password="android"|g' dummywar/export_presets.cfg
+          tail -n 5 dummywar/export_presets.cfg
+          echo "keystore настроен"
 
       - name: Импорт и экспорт APK
         run: |
           cd dummywar
-          godot --headless --import . || true
-          mkdir -p build
-          godot --headless --export "Android" build/DummyWar.apk
-        env:
-          ANDROID_HOME: /usr/local/lib/android/sdk
+          godot --headless --import . 2>&1 | tail -n 5 || true
+          godot --headless --export-debug "Android" DummyWar.apk
 
       - name: Сохранить APK как артефакт
         uses: actions/upload-artifact@v4
         with:
           name: DummyWar-APK
-          path: dummywar/build/DummyWar.apk
+          path: dummywar/DummyWar.apk
