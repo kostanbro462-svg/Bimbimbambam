@@ -1,8 +1,6 @@
 name: Build APK
-
 on:
   push:
-    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
@@ -15,128 +13,103 @@ jobs:
       - name: Найти и распаковать проект
         run: |
           ls -la
-          ZIP=$(find . -maxdepth 1 -name "*.zip" | head -n 1)
-          if [ -z "$ZIP" ]; then
-            echo "ОШИБКА: в репозитории нет ни одного zip-архива"
+          Z=$(ls *.zip 2>/dev/null | head -n 1)
+          if [ -z "$Z" ]; then
+            echo "ERROR: в репозитории нет zip-архива проекта"
             exit 1
           fi
-          echo "Распаковываю $ZIP"
-          mkdir -p dummywar
-          unzip -q "$ZIP" -d dummywar
+          echo "Распаковываю $Z"
+          unzip -q "$Z" -d dummywar
 
       - name: Установить Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: '17'
 
       - name: Настроить Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Установить пакеты SDK
         run: |
-          export ANDROID_HOME=/usr/local/lib/android/sdk
-          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
-          SDKM=$(find $ANDROID_HOME/cmdline-tools -name sdkmanager | head -n 1)
-          echo "sdkmanager найден: $SDKM"
-          yes | $SDKM --licenses > /dev/null 2>&1 || true
-          $SDKM --install "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          SDKM=$(find /usr/local/lib/android/sdk -name sdkmanager -type f | head -n 1)
+          echo "sdkmanager: $SDKM"
+          yes | "$SDKM" --licenses > /dev/null 2>&1 || true
+          yes | "$SDKM" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
 
       - name: Скачать Godot 4.3
         run: |
           wget -q https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip
-          unzip -q Godot_v4.3-stable_linux.x86_64.zip
+          unzip -o -q Godot_v4.3-stable_linux.x86_64.zip
           chmod +x Godot_v4.3-stable_linux.x86_64
-          mv Godot_v4.3-stable_linux.x86_64 /usr/local/bin/godot
+          sudo mv Godot_v4.3-stable_linux.x86_64 /usr/local/bin/godot
           godot --version
 
       - name: Скачать экспорт-шаблоны Godot
         run: |
-          mkdir -p ~/.local/share/godot/export_templates
+          mkdir -p "$HOME/.local/share/godot/export_templates/4.3.stable"
           wget -q https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz
-          unzip -q Godot_v4.3-stable_export_templates.tpz
-          mv templates/* ~/.local/share/godot/export_templates/4.3.stable/
+          unzip -o -q Godot_v4.3-stable_export_templates.tpz -d /tmp/tpl
+          mv /tmp/tpl/templates/* "$HOME/.local/share/godot/export_templates/4.3.stable/"
+          ls "$HOME/.local/share/godot/export_templates/4.3.stable/"
 
       - name: Создать ключ подписи
         run: |
-          keytool -genkeypair -v -keystore dummywar.keystore -alias dummywar \
+          keytool -genkeypair -v -keystore release.keystore -alias dummywar \
             -keyalg RSA -keysize 2048 -validity 10000 \
-            -storepass android123 -keypass android123 \
-            -dname "CN=DummyWar, OU=Game, O=Dummy, L=City, ST=State, C=RU"
-          cp dummywar.keystore dummywar/dummywar.keystore
+            -storepass android -keypass android \
+            -dname "CN=DummyWar, OU=Game, O=Dev, L=City, S=State, C=RU"
+          mv release.keystore dummywar/release.keystore
 
       - name: Записать настройки экспорта заново
         run: |
           cat > dummywar/export_presets.cfg << 'EOF'
           [preset.0]
+
           name="Android"
           platform="Android"
           runnable=true
-          dedicated_server=false
-          custom_features=""
           export_filter="all_resources"
-          export_files=PackedStringArray()
+          include_filter=""
           exclude_filter=""
           export_path="DummyWar.apk"
-          encryption_include_filters=""
-          encryption_exclude_filters=""
-          encrypt_pck=false
-          encrypt_directory=false
-          script_export_mode=2
 
           [preset.0.options]
+
           custom_template/debug=""
           custom_template/release=""
-          gradle_build=false
-          gradle_build_use_gradle_wrap=true
-          gradle_min_sdk="24"
-          gradle_target_sdk="34"
-          gradle_project_dir=""
-          gradle_build_directory=""
-          android_version_code=1
-          android_version_name="1.0"
-          package/unique_name="com.dummy.dummywar"
+          gradle_build/use_gradle_build=true
+          gradle_build/export_format=0
+          gradle_build/min_sdk=""
+          gradle_build/target_sdk=""
+          keystore/debug="release.keystore"
+          keystore/debug_user="android"
+          keystore/debug_password="android"
+          keystore/release="release.keystore"
+          keystore/release_user="android"
+          keystore/release_password="android"
+          package/unique_name="com.example.dummywar"
           package/name="DummyWar"
-          package/signed=true
-          package/app_category=2
-          package/retain_data_on_uninstall=false
           package/exclude_from_recents=false
-          package/show_in_android_tv=false
-          package/show_in_app_library=true
-          package/show_as_launcher_app=false
-          launcher_icons/main_192x192=""
-          launcher_icons/adaptive_foreground_432x432=""
-          launcher_icons/adaptive_background_432x432=""
-          graphics/opengl_debug=false
-          xr_features/xr_mode=0
-          screen/immersive_mode=true
-          screen/support_small=true
-          screen/support_normal=true
-          screen/support_large=true
-          screen/support_xlarge=true
-          screen/allow_orientation_change=true
-          screen/support_screen=1
-          user_data_backup/allow=false
-          command_line/extra_args=""
-          apk_expansion/enable=false
-          apk_expansion/SALT=""
-          apk_expansion/public_key=""
-          permissions/custom_permissions=PackedStringArray()
-          keystore/debug=""
-          keystore/debug_user=""
-          keystore/debug_password=""
-          keystore/release="dummywar.keystore"
-          keystore/release_user="dummywar"
-          keystore/release_password="android123"
           version/code=1
           version/name="1.0"
-          min_sdk/target_sdk=34
-          XR features/xr_features=0
+          screen/immersive_mode=true
+          screen/support_small_devices=true
+          architectures/armeabi-v7a=true
+          architectures/arm64-v8a=true
+          architectures/x86=false
+          architectures/x86_64=false
           EOF
+          echo "--- export_presets.cfg ---"
+          cat dummywar/export_presets.cfg
 
       - name: Импорт и экспорт APK
         run: |
           cd dummywar
-          godot --headless --import . 2>&1 | tail -n 5
-          godot --headless --export-release "Android" DummyWar.apk . 2>&1 | tail -n 20
-          ls -la DummyWar.apk
+          godot --headless --import > ../import.log 2>&1 || true
+          tail -n 20 ../import.log || true
+          godot --headless --export-debug "Android" DummyWar.apk
+          ls -la
 
       - name: Сохранить APK как артефакт
         uses: actions/upload-artifact@v4
